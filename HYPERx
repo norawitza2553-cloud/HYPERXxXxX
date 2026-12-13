@@ -1,0 +1,2246 @@
+--!strict
+-- ===== HYPER X : PART 1/9 — FOUNDATION =====
+
+local Players            = game:GetService("Players")
+local TweenService       = game:GetService("TweenService")
+local UserInputService   = game:GetService("UserInputService")
+local RunService         = game:GetService("RunService")
+local ContentProvider    = game:GetService("ContentProvider")
+
+local LocalPlayer        = Players.LocalPlayer
+local PlayerGui          = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Forward-declared (assigned in later parts)
+local navigateTo, showConfirm
+
+-- ===================== CONFIGURATION =====================
+local CONFIG = {
+    ProjectName = "HYPER X",
+    Subtitle    = "UNIVERSAL GAMING INTERFACE",
+    Version     = "2.0.0",
+    Creator     = "HYPER X Studio",
+    DesignInfo  = "Premium Gaming Interface Design System",
+
+    Assets = {
+        Logo           = "rbxassetid://121128304512194",
+        Background     = "rbxassetid://101567167383890",
+        MascotGreeting = "rbxassetid://104796264750402",
+        MascotShy      = "rbxassetid://136392088946326",
+        MascotShocked  = "rbxassetid://95857906050559",
+    },
+
+    DefaultTheme = Color3.fromRGB(220, 30, 40),
+    SidebarRatio = 0.27,
+    MinTouchSize = 44,
+
+    Colors = {
+        Background = Color3.fromRGB(8, 8, 10),
+        Surface    = Color3.fromRGB(22, 22, 26),
+        Surface2   = Color3.fromRGB(30, 30, 36),
+        Surface3   = Color3.fromRGB(38, 38, 44),
+        Text       = Color3.fromRGB(240, 240, 245),
+        TextDim    = Color3.fromRGB(165, 165, 175),
+        TextMuted  = Color3.fromRGB(110, 110, 120),
+    },
+
+    Presets = {
+        {name = "Red",    color = Color3.fromRGB(220, 30, 40)},
+        {name = "Blue",   color = Color3.fromRGB(40, 120, 220)},
+        {name = "Purple", color = Color3.fromRGB(150, 60, 220)},
+        {name = "Green",  color = Color3.fromRGB(40, 200, 120)},
+        {name = "Gold",   color = Color3.fromRGB(220, 180, 40)},
+        {name = "Cyan",   color = Color3.fromRGB(40, 200, 220)},
+        {name = "White",  color = Color3.fromRGB(230, 230, 230)},
+    },
+}
+
+-- ===================== STATE =====================
+local State = {
+    CurrentPage = "HOME",
+    Theme       = CONFIG.DefaultTheme,
+    Minimized   = false,
+    MascotState = "greeting",
+    Pages       = {},
+    NavButtons  = {},
+    Themables   = {},
+    Connections = {},
+    SkipDialogue = {value = false},
+    Settings = {
+        UIScale       = 1,
+        Transparency  = 0.15,
+        Animations    = true,
+        ShowMascot    = true,
+        ShowDialogue  = true,
+        DialogueSpeed = 40,
+        ReduceAnim    = false,
+        CompactMode   = false,
+    },
+    Voice = {
+        Volume      = 70,
+        Sensitivity = 50,
+        Mode        = "Push to Talk",
+        Enabled     = false,
+    },
+    SearchQuery = "",
+    FeatureCat  = "All",
+}
+
+-- ===================== HELPERS =====================
+local function create(className, props, children)
+    local obj = Instance.new(className)
+    for k, v in pairs(props or {}) do
+        if k ~= "Parent" then obj[k] = v end
+    end
+    for _, child in ipairs(children or {}) do
+        child.Parent = obj
+    end
+    if props and props.Parent then
+        obj.Parent = props.Parent
+    end
+    return obj
+end
+
+local function tween(obj, time, props)
+    local ti = TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local t = TweenService:Create(obj, ti, props)
+    t:Play()
+    return t
+end
+
+local function hsvToRgb(h, s, v)
+    local i = math.floor(h * 6)
+    local f = h * 6 - i
+    local p = v * (1 - s)
+    local q = v * (1 - f * s)
+    local t = v * (1 - (1 - f) * s)
+    local r, g, b
+    i = i % 6
+    if i == 0 then r, g, b = v, t, p
+    elseif i == 1 then r, g, b = q, v, p
+    elseif i == 2 then r, g, b = p, v, t
+    elseif i == 3 then r, g, b = p, q, v
+    elseif i == 4 then r, g, b = t, p, v
+    else r, g, b = v, p, q end
+    return Color3.new(r, g, b)
+end
+
+local function rgbToHsv(c)
+    local r, g, b = c.R, c.G, c.B
+    local maxV = math.max(r, g, b)
+    local minV = math.min(r, g, b)
+    local d = maxV - minV
+    local h = 0
+    if d ~= 0 then
+        if maxV == r then h = ((g - b) / d) % 6
+        elseif maxV == g then h = (b - r) / d + 2
+        else h = (r - g) / d + 4 end
+        h = h / 6
+    end
+    local s = 0
+    if maxV > 0 then s = d / maxV end
+    return h, s, maxV
+end
+
+local function registerThemed(obj, applyFn)
+    table.insert(State.Themables, {obj = obj, apply = applyFn})
+    applyFn(obj, State.Theme)
+end
+
+local function refreshThemes()
+    for _, entry in ipairs(State.Themables) do
+        pcall(entry.apply, entry.obj, State.Theme)
+    end
+end
+
+local function setTheme(color)
+    State.Theme = color
+    refreshThemes()
+end
+
+local function getViewport()
+    local cam = workspace.CurrentCamera
+    if cam then return cam.ViewportSize end
+    return Vector2.new(1280, 720)
+end
+
+local function isPortrait()
+    local v = getViewport()
+    return v.Y > v.X
+end
+
+local function sidebarWidth()
+    local v = getViewport()
+    local base = CONFIG.SidebarRatio
+    if v.X < 600 then base = 0.30
+    elseif isPortrait() then base = 0.32 end
+    return base
+end-- ===== HYPER X : PART 2/9 — BASE LAYOUT =====
+
+local screenGui = create("ScreenGui", {
+    Name = "HyperXScreenGui",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 50,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = PlayerGui,
+})
+
+local root = create("Frame", {
+    Name = "Root",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = CONFIG.Colors.Background,
+    BorderSizePixel = 0,
+    Parent = screenGui,
+})
+
+-- Background image (full screen)
+local bgImage = create("ImageLabel", {
+    Name = "Background",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Image = CONFIG.Assets.Background,
+    ScaleType = Enum.ScaleType.Crop,
+    ImageTransparency = 0.15,
+    Parent = root,
+})
+
+create("Frame", {
+    Name = "BgOverlay",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+    BackgroundTransparency = 0.35,
+    BorderSizePixel = 0,
+    Parent = root,
+})
+
+-- LEFT PANEL (main content)
+local leftPanel = create("Frame", {
+    Name = "LeftPanel",
+    Position = UDim2.fromScale(0, 0),
+    Size = UDim2.new(1 - CONFIG.SidebarRatio, 0, 1, 0),
+    BackgroundColor3 = CONFIG.Colors.Background,
+    BackgroundTransparency = 0.35,
+    BorderSizePixel = 0,
+    Parent = root,
+})
+
+-- RIGHT SIDEBAR (navigation)
+local sidebar = create("Frame", {
+    Name = "Sidebar",
+    Position = UDim2.new(1 - CONFIG.SidebarRatio, 0, 0, 0),
+    Size = UDim2.new(CONFIG.SidebarRatio, 0, 1, 0),
+    BackgroundColor3 = CONFIG.Colors.Surface,
+    BackgroundTransparency = 0.08,
+    BorderSizePixel = 0,
+    Parent = root,
+})
+
+create("UIStroke", {
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    Thickness = 1,
+    Color = Color3.fromRGB(60, 60, 70),
+    Transparency = 0.4,
+    Parent = sidebar,
+})
+
+-- Accent divider between left + sidebar
+local dividerLine = create("Frame", {
+    Name = "Divider",
+    Position = UDim2.new(1 - CONFIG.SidebarRatio, -1, 0, 0),
+    Size = UDim2.new(0, 2, 1, 0),
+    BackgroundColor3 = State.Theme,
+    BorderSizePixel = 0,
+    Parent = root,
+})
+registerThemed(dividerLine, function(obj, c) obj.BackgroundColor3 = c end)-- ===== HYPER X : PART 3/9 — ICONS + HEADER + SIDEBAR BRANDING + LOGO =====
+
+-- ===================== ICON SYSTEM =====================
+local function makeIcon(parent, name, kind, size, themeRole)
+    local holder = create("Frame", {
+        Name = name .. "Icon",
+        Size = UDim2.fromOffset(size, size),
+        BackgroundTransparency = 1,
+        Parent = parent,
+    })
+
+    local function applyTheme(_, c)
+        for _, desc in ipairs(holder:GetDescendants()) do
+            if desc:IsA("Frame") and desc:GetAttribute("UseTheme") then
+                desc.BorderSizePixel = 0
+                if desc:GetAttribute("Solid") then
+                    desc.BackgroundColor3 = c
+                    desc.BackgroundTransparency = 0
+                else
+                    desc.BackgroundColor3 = c
+                    desc.BackgroundTransparency = 0.1
+                end
+            end
+        end
+    end
+    registerThemed(holder, applyTheme)
+
+    local function part(px, py, sx, sy, rounded, solid, rot)
+        local f = create("Frame", {
+            Position = UDim2.fromScale(px, py),
+            Size = UDim2.fromScale(sx, sy),
+            BackgroundColor3 = State.Theme,
+            BorderSizePixel = 0,
+            Parent = holder,
+        })
+        f:SetAttribute("UseTheme", true)
+        if solid then f:SetAttribute("Solid", true) end
+        if rounded then
+            create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = f})
+        end
+        if rot then f.Rotation = rot end
+        return f
+    end
+
+    if kind == "home" then
+        part(0.15, 0.55, 0.7, 0.35, false, true)
+        local roof = part(0.5, 0.35, 0.7, 0.55, false, true, 45)
+        roof.AnchorPoint = Vector2.new(0.5, 0.5)
+        roof.Position = UDim2.fromScale(0.5, 0.42)
+    elseif kind == "voice" then
+        part(0.35, 0.1, 0.3, 0.55, true, true)
+        local base = part(0.15, 0.75, 0.7, 0.08, true, true)
+        base.AnchorPoint = Vector2.new(0.5, 0.5)
+        base.Position = UDim2.fromScale(0.5, 0.78)
+        part(0.46, 0.62, 0.08, 0.18, false, true)
+    elseif kind == "social" then
+        part(0.05, 0.2, 0.35, 0.35, true, true)
+        part(0.6, 0.2, 0.35, 0.35, true, true)
+        part(0.05, 0.65, 0.9, 0.25, true, true)
+    elseif kind == "features" then
+        part(0.1, 0.1, 0.35, 0.35, false, true)
+        part(0.55, 0.1, 0.35, 0.35, false, true)
+        part(0.1, 0.55, 0.35, 0.35, false, true)
+        part(0.55, 0.55, 0.35, 0.35, false, true)
+    elseif kind == "settings" then
+        local outer = part(0.1, 0.1, 0.8, 0.8, true, false)
+        outer.BackgroundTransparency = 0.55
+        part(0.35, 0.35, 0.3, 0.3, true, true)
+    elseif kind == "credits" then
+        part(0.15, 0.15, 0.7, 0.12, false, true)
+        part(0.15, 0.44, 0.55, 0.12, false, true)
+        part(0.15, 0.73, 0.65, 0.12, false, true)
+    elseif kind == "search" then
+        local c = part(0.1, 0.1, 0.55, 0.55, true, false)
+        c.BackgroundTransparency = 0.55
+        local h = part(0.6, 0.6, 0.35, 0.15, true, true)
+        h.Rotation = 45
+    elseif kind == "minimize" then
+        part(0.15, 0.44, 0.7, 0.12, true, true)
+    elseif kind == "close" then
+        local a = part(0.1, 0.44, 0.8, 0.12, true, true); a.Rotation = 45
+        local b = part(0.1, 0.44, 0.8, 0.12, true, true); b.Rotation = -45
+    elseif kind == "check" then
+        part(0.1, 0.55, 0.55, 0.14, true, true, 45)
+        part(0.45, 0.4, 0.55, 0.14, true, true, -45)
+    elseif kind == "back" then
+        part(0.1, 0.42, 0.8, 0.14, true, true)
+        local a = part(0.1, 0.42, 0.4, 0.14, true, true, 45)
+        a.Position = UDim2.fromScale(0.08, 0.42)
+    end
+    return holder
+end
+
+-- ===================== HEADER =====================
+local header = create("Frame", {
+    Name = "Header",
+    Position = UDim2.fromScale(0, 0),
+    Size = UDim2.new(1, 0, 0, 70),
+    BackgroundColor3 = CONFIG.Colors.Surface,
+    BackgroundTransparency = 0.25,
+    BorderSizePixel = 0,
+    Parent = leftPanel,
+})
+create("UIStroke", {
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    Thickness = 1,
+    Color = Color3.fromRGB(60, 60, 70),
+    Transparency = 0.5,
+    Parent = header,
+})
+
+create("TextLabel", {
+    Name = "Title",
+    Position = UDim2.fromOffset(24, 10),
+    Size = UDim2.new(1, -160, 0, 26),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = CONFIG.ProjectName,
+    TextColor3 = CONFIG.Colors.Text,
+    TextSize = 22,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = header,
+})
+
+create("TextLabel", {
+    Name = "Subtitle",
+    Position = UDim2.fromOffset(24, 36),
+    Size = UDim2.new(1, -160, 0, 16),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    Text = CONFIG.Subtitle,
+    TextColor3 = CONFIG.Colors.TextDim,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = header,
+})
+
+local statusDot = create("Frame", {
+    Name = "StatusDot",
+    Position = UDim2.new(1, -110, 0.5, -4),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = Color3.fromRGB(50, 220, 120),
+    BorderSizePixel = 0,
+    Parent = header,
+})
+create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = statusDot})
+
+create("TextLabel", {
+    Name = "StatusText",
+    Position = UDim2.new(1, -96, 0.5, -8),
+    Size = UDim2.fromOffset(90, 16),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = "SYSTEM ONLINE",
+    TextColor3 = Color3.fromRGB(50, 220, 120),
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = header,
+})
+
+local minimizeBtn = create("TextButton", {
+    Name = "MinimizeBtn",
+    Position = UDim2.new(1, -56, 0.5, -18),
+    Size = UDim2.fromOffset(44, 36),
+    BackgroundColor3 = CONFIG.Colors.Surface2,
+    BorderSizePixel = 0,
+    Text = "",
+    AutoButtonColor = false,
+    Parent = header,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = minimizeBtn})
+makeIcon(minimizeBtn, "Min", "minimize", 16)
+
+local headerLine = create("Frame", {
+    Name = "HeaderLine",
+    Position = UDim2.new(0, 24, 1, -2),
+    Size = UDim2.new(1, -48, 0, 2),
+    BackgroundColor3 = State.Theme,
+    BorderSizePixel = 0,
+    Parent = header,
+})
+registerThemed(headerLine, function(obj, c) obj.BackgroundColor3 = c end)
+
+-- Content area
+local contentArea = create("Frame", {
+    Name = "ContentArea",
+    Position = UDim2.fromOffset(0, 70),
+    Size = UDim2.new(1, 0, 1, -70),
+    BackgroundTransparency = 1,
+    ClipsDescendants = true,
+    Parent = leftPanel,
+})
+
+-- ===================== SIDEBAR BRANDING =====================
+local sidebarBranding = create("Frame", {
+    Name = "Branding",
+    Position = UDim2.fromScale(0, 0),
+    Size = UDim2.new(1, 0, 0, 110),
+    BackgroundColor3 = CONFIG.Colors.Surface2,
+    BackgroundTransparency = 0.35,
+    BorderSizePixel = 0,
+    Parent = sidebar,
+})
+create("UIStroke", {
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    Thickness = 1,
+    Color = Color3.fromRGB(55, 55, 65),
+    Transparency = 0.4,
+    Parent = sidebarBranding,
+})
+
+create("TextLabel", {
+    Name = "SBTitle",
+    Position = UDim2.fromOffset(16, 14),
+    Size = UDim2.new(1, -32, 0, 26),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = CONFIG.ProjectName,
+    TextColor3 = CONFIG.Colors.Text,
+    TextSize = 20,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = sidebarBranding,
+})
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(16, 40),
+    Size = UDim2.new(1, -32, 0, 14),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    Text = CONFIG.Subtitle,
+    TextColor3 = CONFIG.Colors.TextDim,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = sidebarBranding,
+})
+
+local brandingAccent = create("Frame", {
+    Name = "Accent",
+    Position = UDim2.fromOffset(16, 62),
+    Size = UDim2.new(0.5, 0, 0, 2),
+    BackgroundColor3 = State.Theme,
+    BorderSizePixel = 0,
+    Parent = sidebarBranding,
+})
+registerThemed(brandingAccent, function(obj, c) obj.BackgroundColor3 = c end)
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(16, 74),
+    Size = UDim2.new(1, -32, 0, 14),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = "SYSTEM ONLINE",
+    TextColor3 = Color3.fromRGB(50, 220, 120),
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = sidebarBranding,
+})
+
+-- ===================== SIDEBAR BOTTOM + LOGO =====================
+local sidebarBottom = create("Frame", {
+    Name = "SidebarBottom",
+    AnchorPoint = Vector2.new(0, 1),
+    Position = UDim2.new(0, 0, 1, 0),
+    Size = UDim2.new(1, 0, 0, 150),
+    BackgroundColor3 = CONFIG.Colors.Surface2,
+    BackgroundTransparency = 0.35,
+    BorderSizePixel = 0,
+    Parent = sidebar,
+})
+create("UIStroke", {
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    Thickness = 1,
+    Color = Color3.fromRGB(55, 55, 65),
+    Transparency = 0.4,
+    Parent = sidebarBottom,
+})
+
+local sideDivider = create("Frame", {
+    Position = UDim2.new(0, 12, 0, 0),
+    Size = UDim2.new(1, -24, 0, 1),
+    BackgroundColor3 = State.Theme,
+    BackgroundTransparency = 0.5,
+    BorderSizePixel = 0,
+    Parent = sidebarBottom,
+})
+registerThemed(sideDivider, function(obj, c) obj.BackgroundColor3 = c end)
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(12, 8),
+    Size = UDim2.new(1, -24, 0, 12),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = "VERSION " .. CONFIG.Version,
+    TextColor3 = CONFIG.Colors.TextMuted,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = sidebarBottom,
+})
+
+create("TextLabel", {
+    Position = UDim2.fromOffset(12, 22),
+    Size = UDim2.new(1, -24, 0, 12),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    Text = "MOBILE EDITION",
+    TextColor3 = CONFIG.Colors.TextMuted,
+    TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = sidebarBottom,
+})
+
+-- LOGO at bottom-right
+local logo = create("ImageLabel", {
+    Name = "Logo",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(1, -12, 1, -10),
+    Size = UDim2.new(0.75, 0, 0, 82),
+    BackgroundTransparency = 1,
+    Image = CONFIG.Assets.Logo,
+    ScaleType = Enum.ScaleType.Fit,
+    Parent = sidebarBottom,
+})-- ===== HYPER X : PART 4/9 — MASCOT + DIALOGUE =====
+
+local mascotContainer = create("Frame", {
+    Name = "MascotContainer",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(1, -20, 1, -20),
+    Size = UDim2.new(0.28, 0, 0, 0),
+    BackgroundTransparency = 1,
+    Parent = leftPanel,
+    ZIndex = 10,
+})
+create("UIAspectRatioConstraint", {
+    AspectRatio = 0.72,
+    AspectType = Enum.AspectType.FitWithinMaxSize,
+    Parent = mascotContainer,
+})
+
+local dialogueBox = create("Frame", {
+    Name = "DialogueBox",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(0, -4, 0, -8),
+    Size = UDim2.new(0, 240, 0, 92),
+    BackgroundColor3 = CONFIG.Colors.Surface,
+    BackgroundTransparency = 0.15,
+    BorderSizePixel = 0,
+    Parent = mascotContainer,
+    ZIndex = 11,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 10), Parent = dialogueBox})
+
+local dialogueStroke = create("UIStroke", {
+    Thickness = 1.5,
+    Color = State.Theme,
+    Transparency = 0.2,
+    Parent = dialogueBox,
+})
+registerThemed(dialogueStroke, function(obj, c) obj.Color = c end)
+
+local speakerLabel = create("TextLabel", {
+    Name = "Speaker",
+    Position = UDim2.fromOffset(12, 8),
+    Size = UDim2.new(1, -24, 0, 14),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = "HYPER",
+    TextColor3 = State.Theme,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = dialogueBox,
+    ZIndex = 12,
+})
+registerThemed(speakerLabel, function(obj, c) obj.TextColor3 = c end)
+
+local dialogueText = create("TextLabel", {
+    Name = "DialogueText",
+    Position = UDim2.fromOffset(12, 26),
+    Size = UDim2.new(1, -24, 0, 58),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    Text = "",
+    TextColor3 = CONFIG.Colors.Text,
+    TextSize = 12,
+    TextWrapped = true,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = dialogueBox,
+    ZIndex = 12,
+})
+
+local dialogueClick = create("TextButton", {
+    Name = "DialogueClick",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = "",
+    ZIndex = 13,
+    Parent = dialogueBox,
+})
+
+local mascotImage = create("ImageLabel", {
+    Name = "MascotImage",
+    Size = UDim2.fromScale(0.55, 0.62),
+    Position = UDim2.new(0.45, 0, 1, 0),
+    AnchorPoint = Vector2.new(0.5, 1),
+    BackgroundTransparency = 1,
+    Image = CONFIG.Assets.MascotGreeting,
+    ScaleType = Enum.ScaleType.Fit,
+    Parent = mascotContainer,
+    ZIndex = 10,
+})
+
+-- ===================== TYPEWRITER =====================
+local dialogueToken = 0
+local function say(text, speed)
+    dialogueToken = dialogueToken + 1
+    local myToken = dialogueToken
+    State.SkipDialogue.value = false
+    dialogueText.Text = ""
+
+    local charsPerSec = speed or State.Settings.DialogueSpeed
+    local t0 = os.clock()
+    local total = #text
+
+    task.spawn(function()
+        while true do
+            if myToken ~= dialogueToken then return end
+            if State.SkipDialogue.value then
+                dialogueText.Text = text
+                return
+            end
+            local elapsed = os.clock() - t0
+            local shown = math.min(total, math.floor(elapsed * charsPerSec))
+            dialogueText.Text = string.sub(text, 1, shown)
+            if shown >= total then return end
+            task.wait(0.02)
+        end
+    end)
+end
+
+dialogueClick.MouseButton1Click:Connect(function()
+    State.SkipDialogue.value = true
+end)
+
+-- ===================== MASCOT STATE =====================
+local function setMascotState(stateName)
+    if State.MascotState == stateName then return end
+    State.MascotState = stateName
+    local map = {
+        greeting = CONFIG.Assets.MascotGreeting,
+        shy      = CONFIG.Assets.MascotShy,
+        shocked  = CONFIG.Assets.MascotShocked,
+    }
+    mascotImage.Image = map[stateName] or CONFIG.Assets.MascotGreeting
+end
+
+local MASCOT_LINES = {
+    greeting = "อ๊ะ! ยินดีต้อนรับสู่ HYPER X นะ!",
+    intro    = "ฉันชื่อไฮเปอร์ เป็นผู้ช่วยประจำที่นี่ ฝากตัวด้วยนะ!",
+    normal   = "มีอะไรให้ช่วยก็บอกฉันได้เลยนะ!",
+    shy      = "เอ๊ะ! ชมกันแบบนี้ก็เขินนะ...",
+    shocked  = "เอ๊ะ!? เกิดอะไรขึ้นเนี่ย!",
+}
+
+local function mascotSay(stateName, customText)
+    setMascotState(stateName)
+    say(customText or MASCOT_LINES[stateName] or MASCOT_LINES.normal)
+end-- ===== HYPER X : PART 5/9 — NAVIGATION MENU =====
+
+local navContainer = create("ScrollingFrame", {
+    Name = "NavMenu",
+    Position = UDim2.fromOffset(0, 110),
+    Size = UDim2.new(1, 0, 1, -260),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 2,
+    ScrollBarImageColor3 = State.Theme,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    Parent = sidebar,
+})
+registerThemed(navContainer, function(obj, c) obj.ScrollBarImageColor3 = c end)
+
+create("UIPadding", {
+    PaddingTop = UDim.new(0, 10),
+    PaddingBottom = UDim.new(0, 10),
+    PaddingLeft = UDim.new(0, 10),
+    PaddingRight = UDim.new(0, 10),
+    Parent = navContainer,
+})
+
+create("UIListLayout", {
+    FillDirection = Enum.FillDirection.Vertical,
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 8),
+    Parent = navContainer,
+})
+
+local MENU = {
+    {id = "HOME",     label = "HOME",         icon = "home"},
+    {id = "VOICE",    label = "VOICE CENTER", icon = "voice"},
+    {id = "SOCIAL",   label = "SOCIAL",       icon = "social"},
+    {id = "FEATURES", label = "FEATURES",     icon = "features"},
+    {id = "SETTINGS", label = "SETTINGS",     icon = "settings"},
+    {id = "CREDITS",  label = "CREDITS",      icon = "credits"},
+}
+
+local function createNavButton(info, order)
+    local btn = create("TextButton", {
+        Name = "Nav_" .. info.id,
+        Size = UDim2.new(1, 0, 0, 52),
+        BackgroundColor3 = CONFIG.Colors.Surface2,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        LayoutOrder = order,
+        Parent = navContainer,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = btn})
+
+    local leftAccent = create("Frame", {
+        Name = "Accent",
+        Size = UDim2.new(0, 3, 1, -12),
+        Position = UDim2.new(0, 0, 0.5, 0),
+        AnchorPoint = Vector2.new(0, 0.5),
+        BackgroundColor3 = State.Theme,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Parent = btn,
+    })
+
+    local iconHolder = create("Frame", {
+        Position = UDim2.fromOffset(14, 0),
+        Size = UDim2.new(0, 26, 1, 0),
+        BackgroundTransparency = 1,
+        Parent = btn,
+    })
+    makeIcon(iconHolder, info.id, info.icon, 22)
+
+    local label = create("TextLabel", {
+        Position = UDim2.fromOffset(52, 0),
+        Size = UDim2.new(1, -60, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = info.label,
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = btn,
+    })
+
+    local function setActive(active)
+        if active then
+            btn.BackgroundColor3 = State.Theme
+            btn.BackgroundTransparency = 0.7
+            leftAccent.BackgroundTransparency = 0
+            label.TextColor3 = CONFIG.Colors.Text
+            label.TextSize = 13
+        else
+            btn.BackgroundColor3 = CONFIG.Colors.Surface2
+            btn.BackgroundTransparency = 0.35
+            leftAccent.BackgroundTransparency = 1
+            label.TextColor3 = CONFIG.Colors.TextDim
+            label.TextSize = 12
+        end
+    end
+
+    State.NavButtons[info.id] = {button = btn, setActive = setActive, info = info}
+
+    btn.MouseButton1Click:Connect(function()
+        navigateTo(info.id)
+    end)
+    btn.MouseEnter:Connect(function()
+        if State.CurrentPage ~= info.id then btn.BackgroundTransparency = 0.15 end
+    end)
+    btn.MouseLeave:Connect(function()
+        if State.CurrentPage ~= info.id then btn.BackgroundTransparency = 0.35 end
+    end)
+
+    return btn
+end
+
+for i, info in ipairs(MENU) do
+    createNavButton(info, i)
+end-- ===== HYPER X : PART 6/9 — PAGE FRAMEWORK + HOME + VOICE =====
+
+local function newPage(id)
+    local f = create("Frame", {
+        Name = "Page_" .. id,
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Visible = false,
+        Parent = contentArea,
+    })
+    local scroll = create("ScrollingFrame", {
+        Name = "Scroll",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = State.Theme,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Parent = f,
+    })
+    registerThemed(scroll, function(obj, c) obj.ScrollBarImageColor3 = c end)
+    create("UIPadding", {
+        PaddingTop    = UDim.new(0, 22),
+        PaddingBottom = UDim.new(0, 220),
+        PaddingLeft   = UDim.new(0, 22),
+        PaddingRight  = UDim.new(0, 22),
+        Parent = scroll,
+    })
+    create("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 16),
+        Parent = scroll,
+    })
+    State.Pages[id] = {frame = f, scroll = scroll}
+    return f, scroll
+end
+
+local function sectionHeader(parent, title, subtitle, order)
+    local holder = create("Frame", {
+        Size = UDim2.new(1, 0, 0, subtitle and 48 or 32),
+        BackgroundTransparency = 1,
+        LayoutOrder = order or 1,
+        Parent = parent,
+    })
+    create("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 22),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = title,
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 18,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = holder,
+    })
+    local accent = create("Frame", {
+        Position = UDim2.fromOffset(0, 24),
+        Size = UDim2.fromOffset(50, 2),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = holder,
+    })
+    registerThemed(accent, function(obj, c) obj.BackgroundColor3 = c end)
+    if subtitle then
+        create("TextLabel", {
+            Position = UDim2.fromOffset(0, 30),
+            Size = UDim2.new(1, 0, 0, 16),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.Gotham,
+            Text = subtitle,
+            TextColor3 = CONFIG.Colors.TextDim,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = holder,
+        })
+    end
+    return holder
+end
+
+local function card(parent, height, order)
+    local c = create("Frame", {
+        Size = UDim2.new(1, 0, 0, height),
+        BackgroundColor3 = CONFIG.Colors.Surface,
+        BackgroundTransparency = 0.1,
+        BorderSizePixel = 0,
+        LayoutOrder = order or 99,
+        Parent = parent,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 8), Parent = c})
+    create("UIStroke", {
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Thickness = 1,
+        Color = Color3.fromRGB(55, 55, 65),
+        Transparency = 0.4,
+        Parent = c,
+    })
+    create("UIPadding", {
+        PaddingTop    = UDim.new(0, 14),
+        PaddingBottom = UDim.new(0, 14),
+        PaddingLeft   = UDim.new(0, 16),
+        PaddingRight  = UDim.new(0, 16),
+        Parent = c,
+    })
+    return c
+end
+
+local function rowLabel(parent, key, value, y, accentValue)
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, y),
+        Size = UDim2.new(0.5, 0, 0, 18),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = key,
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = parent,
+    })
+    local v = create("TextLabel", {
+        Position = UDim2.new(0.5, 0, 0, y),
+        Size = UDim2.new(0.5, 0, 0, 18),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = value,
+        TextColor3 = accentValue and State.Theme or CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = parent,
+    })
+    if accentValue then
+        registerThemed(v, function(obj, c) obj.TextColor3 = c end)
+    end
+    return v
+end
+
+-- ===================== HOME =====================
+local function buildHomePage()
+    local _, scroll = newPage("HOME")
+
+    local hero = card(scroll, 160, 1)
+    create("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 14),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "WELCOME BACK",
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = hero,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 20),
+        Size = UDim2.new(1, 0, 0, 42),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = CONFIG.ProjectName,
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 36,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = hero,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 66),
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = CONFIG.Subtitle,
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = hero,
+    })
+    local ha = create("Frame", {
+        Position = UDim2.fromOffset(0, 92),
+        Size = UDim2.fromOffset(80, 2),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = hero,
+    })
+    registerThemed(ha, function(obj, c) obj.BackgroundColor3 = c end)
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 106),
+        Size = UDim2.new(1, 0, 0, 40),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "ยินดีต้อนรับกลับ! อินเทอร์เฟซพร้อมใช้งานแล้ว เริ่มต้นใช้งานจากเมนูด้านขวาได้เลย",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        Parent = hero,
+    })
+
+    sectionHeader(scroll, "SYSTEM OVERVIEW", "ข้อมูลระบบปัจจุบัน", 2)
+    local overview = card(scroll, 152, 3)
+    rowLabel(overview, "Interface Status", "ACTIVE", 0, true)
+    rowLabel(overview, "Current Theme", "CUSTOM COLOR", 24)
+    rowLabel(overview, "Version", CONFIG.Version, 48)
+    rowLabel(overview, "UI Mode", isPortrait() and "PORTRAIT" or "LANDSCAPE", 72)
+    rowLabel(overview, "System Status", "ONLINE", 96, true)
+    rowLabel(overview, "Platform", UserInputService.TouchEnabled and "MOBILE TOUCH" or "DESKTOP", 120)
+
+    sectionHeader(scroll, "QUICK ACCESS", "ทางลัดไปยังหน้าหลัก", 4)
+    local quickRow = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 84),
+        BackgroundTransparency = 1,
+        LayoutOrder = 5,
+        Parent = scroll,
+    })
+    create("UIGridLayout", {
+        CellSize = UDim2.new(0.24, -6, 1, 0),
+        CellPadding = UDim2.new(0, 8, 0, 0),
+        Parent = quickRow,
+    })
+
+    local quickDefs = {
+        {id = "VOICE",    label = "Voice",    icon = "voice"},
+        {id = "SOCIAL",   label = "Social",   icon = "social"},
+        {id = "FEATURES", label = "Features", icon = "features"},
+        {id = "SETTINGS", label = "Settings", icon = "settings"},
+    }
+    for i, def in ipairs(quickDefs) do
+        local q = create("TextButton", {
+            BackgroundColor3 = CONFIG.Colors.Surface2,
+            BackgroundTransparency = 0.15,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = false,
+            LayoutOrder = i,
+            Parent = quickRow,
+        })
+        create("UICorner", {CornerRadius = UDim.new(0, 8), Parent = q})
+        create("UIStroke", {Thickness = 1, Color = Color3.fromRGB(55,55,65), Transparency = 0.5, Parent = q})
+        local iconBox = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 12),
+            Size = UDim2.fromOffset(24, 24),
+            BackgroundTransparency = 1,
+            Parent = q,
+        })
+        makeIcon(iconBox, def.id, def.icon, 22)
+        create("TextLabel", {
+            Position = UDim2.new(0, 0, 0, 44),
+            Size = UDim2.new(1, 0, 0, 22),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            Text = def.label,
+            TextColor3 = CONFIG.Colors.Text,
+            TextSize = 11,
+            Parent = q,
+        })
+        q.MouseButton1Click:Connect(function()
+            navigateTo(def.id)
+        end)
+    end
+end
+
+-- ===================== VOICE CENTER =====================
+local function buildVoicePage()
+    local _, scroll = newPage("VOICE")
+
+    sectionHeader(scroll, "VOICE CENTER", "แผงควบคุมระบบเสียง", 1)
+
+    local statusCard = card(scroll, 130, 2)
+    rowLabel(statusCard, "Voice System", "PREVIEW MODE", 0, true)
+    rowLabel(statusCard, "Microphone", "NOT CONNECTED", 24)
+    rowLabel(statusCard, "Current Mode", State.Voice.Mode, 48)
+    rowLabel(statusCard, "Connection", "LOCAL ONLY", 72)
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 98),
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "หมายเหตุ: ระบบเสียงแสดงผลเป็นตัวอย่างเท่านั้น ไม่ได้เชื่อมต่อไมโครโฟนจริง",
+        TextColor3 = Color3.fromRGB(240, 180, 60),
+        TextSize = 10,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = statusCard,
+    })
+
+    sectionHeader(scroll, "VOICE CONTROLS", "ปรับแต่งระดับเสียง", 3)
+
+    -- Volume
+    local volCard = card(scroll, 68, 4)
+    create("TextLabel", {
+        Size = UDim2.new(0.7, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "Volume",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = volCard,
+    })
+    local volValue = create("TextLabel", {
+        Position = UDim2.new(0.7, 0, 0, 0),
+        Size = UDim2.new(0.3, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = tostring(State.Voice.Volume) .. "%",
+        TextColor3 = State.Theme,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = volCard,
+    })
+    registerThemed(volValue, function(obj, c) obj.TextColor3 = c end)
+    local volTrack = create("Frame", {
+        Position = UDim2.new(0, 0, 0, 30),
+        Size = UDim2.new(1, 0, 0, 8),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Parent = volCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = volTrack})
+    local volFill = create("Frame", {
+        Size = UDim2.new(State.Voice.Volume / 100, 0, 1, 0),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = volTrack,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = volFill})
+    registerThemed(volFill, function(obj, c) obj.BackgroundColor3 = c end)
+
+    -- Sensitivity
+    local sensCard = card(scroll, 68, 5)
+    create("TextLabel", {
+        Size = UDim2.new(0.7, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "Sensitivity",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = sensCard,
+    })
+    local sensValue = create("TextLabel", {
+        Position = UDim2.new(0.7, 0, 0, 0),
+        Size = UDim2.new(0.3, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = tostring(State.Voice.Sensitivity) .. "%",
+        TextColor3 = State.Theme,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Parent = sensCard,
+    })
+    registerThemed(sensValue, function(obj, c) obj.TextColor3 = c end)
+    local sensTrack = create("Frame", {
+        Position = UDim2.new(0, 0, 0, 30),
+        Size = UDim2.new(1, 0, 0, 8),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Parent = sensCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = sensTrack})
+    local sensFill = create("Frame", {
+        Size = UDim2.new(State.Voice.Sensitivity / 100, 0, 1, 0),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = sensTrack,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = sensFill})
+    registerThemed(sensFill, function(obj, c) obj.BackgroundColor3 = c end)
+
+    -- Slider drag handling
+    local dragTrack = nil
+    volTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragTrack = "vol"
+        end
+    end)
+    sensTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragTrack = "sens"
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragTrack then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local track = (dragTrack == "vol") and volTrack or sensTrack
+            local rel = math.clamp((input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+            if dragTrack == "vol" then
+                volFill.Size = UDim2.new(rel, 0, 1, 0)
+                local v = math.floor(rel * 100 + 0.5)
+                volValue.Text = tostring(v) .. "%"
+                State.Voice.Volume = v
+            else
+                sensFill.Size = UDim2.new(rel, 0, 1, 0)
+                local v = math.floor(rel * 100 + 0.5)
+                sensValue.Text = tostring(v) .. "%"
+                State.Voice.Sensitivity = v
+            end
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragTrack = nil
+        end
+    end)
+
+    -- Voice mode
+    local modeCard = card(scroll, 100, 6)
+    create("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "VOICE MODE",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = modeCard,
+    })
+    local modeHolder = create("Frame", {
+        Position = UDim2.fromOffset(0, 26),
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundTransparency = 1,
+        Parent = modeCard,
+    })
+    create("UIGridLayout", {
+        CellSize = UDim2.new(0.333, -4, 1, 0),
+        CellPadding = UDim2.new(0, 6, 0, 0),
+        Parent = modeHolder,
+    })
+    local modeBtnRefs = {}
+    local function updateModeHighlight()
+        for name, ref in pairs(modeBtnRefs) do
+            if name == State.Voice.Mode then
+                ref.BackgroundColor3 = State.Theme
+                ref.BackgroundTransparency = 0.35
+            else
+                ref.BackgroundColor3 = CONFIG.Colors.Surface3
+                ref.BackgroundTransparency = 0.1
+            end
+        end
+    end
+    for i, name in ipairs({"Push to Talk", "Voice Activity", "Muted"}) do
+        local b = create("TextButton", {
+            BackgroundColor3 = CONFIG.Colors.Surface3,
+            BorderSizePixel = 0,
+            Text = name,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextColor3 = CONFIG.Colors.Text,
+            AutoButtonColor = false,
+            LayoutOrder = i,
+            Parent = modeHolder,
+        })
+        create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = b})
+        b.MouseButton1Click:Connect(function()
+            State.Voice.Mode = name
+            updateModeHighlight()
+        end)
+        modeBtnRefs[name] = b
+    end
+    updateModeHighlight()
+    table.insert(State.Themables, {obj = {}, apply = function() updateModeHighlight() end})
+
+    -- Reset
+    local resetBtn = create("TextButton", {
+        Size = UDim2.new(1, 0, 0, 44),
+        BackgroundColor3 = CONFIG.Colors.Surface2,
+        BorderSizePixel = 0,
+        Text = "RESET VOICE SETTINGS",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = CONFIG.Colors.Text,
+        AutoButtonColor = false,
+        LayoutOrder = 7,
+        Parent = scroll,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = resetBtn})
+    local rs = create("UIStroke", {Thickness = 1, Color = State.Theme, Transparency = 0.4, Parent = resetBtn})
+    registerThemed(rs, function(obj, c) obj.Color = c end)
+    resetBtn.MouseButton1Click:Connect(function()
+        State.Voice.Volume = 70
+        State.Voice.Sensitivity = 50
+        State.Voice.Mode = "Push to Talk"
+        volFill.Size = UDim2.new(0.7, 0, 1, 0)
+        sensFill.Size = UDim2.new(0.5, 0, 1, 0)
+        volValue.Text = "70%"
+        sensValue.Text = "50%"
+        updateModeHighlight()
+        mascotSay("greeting", "รีเซ็ตการตั้งค่าเสียงเรียบร้อยแล้ว!")
+    end)
+
+    -- Visualizer
+    sectionHeader(scroll, "VOICE VISUALIZER", "แสดงผลแบบ Demo (ไม่มีเสียงจริง)", 8)
+    local vizCard = card(scroll, 100, 9)
+    local bars = {}
+    for i = 1, 24 do
+        local bar = create("Frame", {
+            Position = UDim2.new((i - 1) / 24, 2, 0.5, 0),
+            Size = UDim2.new(1 / 24, -4, 0.3, 0),
+            AnchorPoint = Vector2.new(0, 0.5),
+            BackgroundColor3 = State.Theme,
+            BorderSizePixel = 0,
+            Parent = vizCard,
+        })
+        create("UICorner", {CornerRadius = UDim.new(0, 2), Parent = bar})
+        registerThemed(bar, function(obj, c) obj.BackgroundColor3 = c end)
+        bars[i] = bar
+    end
+    task.spawn(function()
+        local t = 0
+        while State.Pages.VOICE and State.Pages.VOICE.frame.Parent do
+            t = t + 0.08
+            for i, bar in ipairs(bars) do
+                local wave = math.abs(math.sin(t * 2 + i * 0.4)) * 0.6 + 0.15
+                bar.Size = UDim2.new(bar.Size.X.Scale, bar.Size.X.Offset, wave, 0)
+            end
+            task.wait(0.08)
+        end
+    end)
+-- ===== HYPER X : PART 7/9 — SOCIAL + FEATURES =====
+
+-- ===================== SOCIAL =====================
+local function buildSocialPage()
+    local _, scroll = newPage("SOCIAL")
+
+    sectionHeader(scroll, "SOCIAL", "ข้อมูลโปรไฟล์และสถานะ", 1)
+
+    local profileCard = card(scroll, 130, 2)
+    local avatar = create("ImageLabel", {
+        Size = UDim2.fromOffset(80, 80),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Image = "",
+        Parent = profileCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 8), Parent = avatar})
+
+    create("TextLabel", {
+        Position = UDim2.fromOffset(94, 6),
+        Size = UDim2.new(1, -94, 0, 22),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = LocalPlayer.DisplayName or LocalPlayer.Name,
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 16,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = profileCard,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(94, 30),
+        Size = UDim2.new(1, -94, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "@" .. LocalPlayer.Name,
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = profileCard,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(94, 52),
+        Size = UDim2.new(1, -94, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "User ID: " .. tostring(LocalPlayer.UserId),
+        TextColor3 = CONFIG.Colors.TextMuted,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = profileCard,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(94, 72),
+        Size = UDim2.new(1, -94, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "Account Age: " .. tostring(LocalPlayer.AccountAge) .. " days",
+        TextColor3 = CONFIG.Colors.TextMuted,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = profileCard,
+    })
+
+    task.spawn(function()
+        local ok, img = pcall(function()
+            return Players:GetUserThumbnailAsync(LocalPlayer.UserId,
+                Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+        end)
+        if ok and img then avatar.Image = img end
+    end)
+
+    sectionHeader(scroll, "CURRENT EXPERIENCE", "ข้อมูลเกมปัจจุบัน", 3)
+    local expCard = card(scroll, 96, 4)
+    rowLabel(expCard, "Place", game.Name or "Unknown", 0)
+    rowLabel(expCard, "PlaceId", tostring(game.PlaceId), 24)
+    rowLabel(expCard, "JobId", string.sub(game.JobId, 1, 20) .. "...", 48)
+    rowLabel(expCard, "Players Online", tostring(#Players:GetPlayers()), 72)
+
+    sectionHeader(scroll, "SOCIAL INTERACTION", "การโต้ตอบ", 5)
+    local actionCard = card(scroll, 60, 6)
+    local greetBtn = create("TextButton", {
+        Size = UDim2.new(0.5, -6, 0, 44),
+        BackgroundColor3 = State.Theme,
+        BackgroundTransparency = 0.35,
+        BorderSizePixel = 0,
+        Text = "GREET HYPER",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = CONFIG.Colors.Text,
+        AutoButtonColor = false,
+        Parent = actionCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = greetBtn})
+    registerThemed(greetBtn, function(obj, c) obj.BackgroundColor3 = c end)
+
+    local thankBtn = create("TextButton", {
+        Position = UDim2.new(0.5, 6, 0, 0),
+        Size = UDim2.new(0.5, -6, 0, 44),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Text = "THANK HYPER",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = CONFIG.Colors.Text,
+        AutoButtonColor = false,
+        Parent = actionCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = thankBtn})
+
+    greetBtn.MouseButton1Click:Connect(function()
+        mascotSay("greeting", "สวัสดี! ดีใจที่ได้เจอกันนะ!")
+    end)
+    thankBtn.MouseButton1Click:Connect(function()
+        mascotSay("shy", MASCOT_LINES.shy)
+    end)
+end
+
+-- ===================== FEATURES =====================
+local function buildFeaturesPage()
+    local _, scroll = newPage("FEATURES")
+
+    sectionHeader(scroll, "FEATURES", "รวมฟังก์ชันทั้งหมด", 1)
+
+    local searchCard = card(scroll, 56, 2)
+    local searchBox = create("TextBox", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "",
+        PlaceholderText = "Search features...",
+        PlaceholderColor3 = CONFIG.Colors.TextMuted,
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ClearTextOnFocus = false,
+        Parent = searchCard,
+    })
+
+    local listFrame = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        BackgroundTransparency = 1,
+        LayoutOrder = 3,
+        AutomaticSize = Enum.AutomaticSize.Y,
+        Parent = scroll,
+    })
+    create("UIListLayout", {
+        FillDirection = Enum.FillDirection.Vertical,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 8),
+        Parent = listFrame,
+    })
+
+    local FEATURES = {
+        {name = "Theme Customization", cat = "Interface",     desc = "เปลี่ยนสีหลักของอินเทอร์เฟซทั้งระบบ", status = "AVAILABLE"},
+        {name = "Interface Scale",     cat = "Interface",     desc = "ปรับขนาด UI ตามความเหมาะสม",       status = "AVAILABLE"},
+        {name = "Compact Mode",        cat = "Interface",     desc = "โหมดกระชับสำหรับหน้าจอเล็ก",       status = "AVAILABLE"},
+        {name = "Animation Toggle",    cat = "Customization", desc = "เปิด/ปิดอนิเมชั่น",                 status = "AVAILABLE"},
+        {name = "Show Mascot",         cat = "Customization", desc = "แสดง/ซ่อนตัวละคร HYPER",            status = "AVAILABLE"},
+        {name = "Dialogue Speed",      cat = "Customization", desc = "ปรับความเร็ว Typewriter",           status = "AVAILABLE"},
+        {name = "Voice Visualizer",    cat = "Voice",         desc = "แสดงผลเสียงแบบ Demo",                status = "PREVIEW"},
+        {name = "Microphone Access",   cat = "Voice",         desc = "เชื่อมต่อไมโครโฟนจริง (รอ API)",     status = "COMING SOON"},
+        {name = "Player Profile",      cat = "Social",        desc = "แสดงโปรไฟล์ผู้เล่น",                 status = "AVAILABLE"},
+        {name = "Friend Status",       cat = "Social",        desc = "แสดงสถานะเพื่อน (รอ API)",           status = "COMING SOON"},
+        {name = "Notifications",       cat = "Utilities",     desc = "ระบบแจ้งเตือนภายใน",                 status = "COMING SOON"},
+        {name = "Performance Mode",    cat = "Utilities",     desc = "ลดผลกระทบต่อประสิทธิภาพ",           status = "AVAILABLE"},
+    }
+
+    local featureRows = {}
+    local function refreshFeatureList()
+        for _, r in ipairs(featureRows) do
+            if r.Parent then r:Destroy() end
+        end
+        featureRows = {}
+
+        for i, f in ipairs(FEATURES) do
+            local matches = true
+            if State.SearchQuery ~= "" then
+                matches = string.find(string.lower(f.name), State.SearchQuery, 1, true)
+                    or string.find(string.lower(f.desc), State.SearchQuery, 1, true)
+            end
+            if matches then
+                local row = create("Frame", {
+                    Size = UDim2.new(1, 0, 0, 68),
+                    BackgroundColor3 = CONFIG.Colors.Surface,
+                    BackgroundTransparency = 0.1,
+                    BorderSizePixel = 0,
+                    LayoutOrder = i,
+                    Parent = listFrame,
+                })
+                create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = row})
+                create("UIStroke", {Thickness = 1, Color = Color3.fromRGB(55,55,65), Transparency = 0.5, Parent = row})
+
+                create("TextLabel", {
+                    Position = UDim2.fromOffset(14, 8),
+                    Size = UDim2.new(1, -120, 0, 18),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamBold,
+                    Text = f.name,
+                    TextColor3 = CONFIG.Colors.Text,
+                    TextSize = 12,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    Parent = row,
+                })
+                create("TextLabel", {
+                    Position = UDim2.fromOffset(14, 26),
+                    Size = UDim2.new(1, -28, 0, 16),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    Text = f.desc,
+                    TextColor3 = CONFIG.Colors.TextDim,
+                    TextSize = 10,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    Parent = row,
+                })
+                create("TextLabel", {
+                    Position = UDim2.fromOffset(14, 46),
+                    Size = UDim2.new(0.5, 0, 0, 14),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.Gotham,
+                    Text = f.cat,
+                    TextColor3 = CONFIG.Colors.TextMuted,
+                    TextSize = 9,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    Parent = row,
+                })
+                local statusColor = Color3.fromRGB(50, 220, 120)
+                if f.status == "PREVIEW" then statusColor = Color3.fromRGB(240, 180, 60)
+                elseif f.status == "COMING SOON" then statusColor = Color3.fromRGB(80, 160, 240)
+                elseif f.status == "DISABLED" then statusColor = Color3.fromRGB(150, 150, 150) end
+                create("TextLabel", {
+                    AnchorPoint = Vector2.new(1, 0),
+                    Position = UDim2.new(1, -14, 0, 8),
+                    Size = UDim2.fromOffset(110, 14),
+                    BackgroundTransparency = 1,
+                    Font = Enum.Font.GothamBold,
+                    Text = f.status,
+                    TextColor3 = statusColor,
+                    TextSize = 9,
+                    TextXAlignment = Enum.TextXAlignment.Right,
+                    Parent = row,
+                })
+                table.insert(featureRows, row)
+            end
+        end
+    end
+
+    searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        State.SearchQuery = string.lower(searchBox.Text)
+        refreshFeatureList()
+    end)
+
+    refreshFeatureList()
+end-- ===== HYPER X : PART 8/9 — SETTINGS + CREDITS =====
+
+local function buildSettingsPage()
+    local _, scroll = newPage("SETTINGS")
+
+    sectionHeader(scroll, "SETTINGS", "ปรับแต่งระบบ", 1)
+
+    -- ===================== THEME =====================
+    sectionHeader(scroll, "THEME CUSTOMIZATION", "เปลี่ยนสีหลักของระบบ", 2)
+    local themeCard = card(scroll, 210, 3)
+
+    local hue = select(1, rgbToHsv(State.Theme))
+    local sat = select(2, rgbToHsv(State.Theme))
+    local val = select(3, rgbToHsv(State.Theme))
+
+    local colorPreview = create("Frame", {
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 0, 0, 0),
+        Size = UDim2.fromOffset(44, 30),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = themeCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 4), Parent = colorPreview})
+    registerThemed(colorPreview, function(obj, c) obj.BackgroundColor3 = c end)
+
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(1, -60, 0, 24),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "HUE",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = themeCard,
+    })
+
+    local hueTrack = create("Frame", {
+        Position = UDim2.fromOffset(0, 28),
+        Size = UDim2.new(1, 0, 0, 12),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        Parent = themeCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = hueTrack})
+    create("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.new(1,0,0)),
+            ColorSequenceKeypoint.new(1/6, Color3.new(1,1,0)),
+            ColorSequenceKeypoint.new(2/6, Color3.new(0,1,0)),
+            ColorSequenceKeypoint.new(3/6, Color3.new(0,1,1)),
+            ColorSequenceKeypoint.new(4/6, Color3.new(0,0,1)),
+            ColorSequenceKeypoint.new(5/6, Color3.new(1,0,1)),
+            ColorSequenceKeypoint.new(1, Color3.new(1,0,0)),
+        }),
+        Parent = hueTrack,
+    })
+    local hueHandle = create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(hue, 0, 0.5, 0),
+        Size = UDim2.fromOffset(8, 16),
+        BackgroundColor3 = Color3.new(1,1,1),
+        BorderSizePixel = 0,
+        Parent = hueTrack,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = hueHandle})
+
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 52),
+        Size = UDim2.new(0.5, -4, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "SATURATION",
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = themeCard,
+    })
+    create("TextLabel", {
+        Position = UDim2.new(0.5, 4, 0, 52),
+        Size = UDim2.new(0.5, -4, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "BRIGHTNESS",
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = themeCard,
+    })
+
+    local satTrack = create("Frame", {
+        Position = UDim2.fromOffset(0, 72),
+        Size = UDim2.new(0.5, -4, 0, 8),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Parent = themeCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = satTrack})
+    local satFill = create("Frame", {
+        Size = UDim2.new(sat, 0, 1, 0),
+        BackgroundColor3 = Color3.new(1,1,1),
+        BorderSizePixel = 0,
+        Parent = satTrack,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = satFill})
+
+    local valTrack = create("Frame", {
+        Position = UDim2.new(0.5, 4, 0, 72),
+        Size = UDim2.new(0.5, -4, 0, 8),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Parent = themeCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = valTrack})
+    local valFill = create("Frame", {
+        Size = UDim2.new(val, 0, 1, 0),
+        BackgroundColor3 = Color3.new(1,1,1),
+        BorderSizePixel = 0,
+        Parent = valTrack,
+    })
+    create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = valFill})
+
+    local drag = nil
+    local function applyColor()
+        setTheme(hsvToRgb(hue, sat, val))
+    end
+    hueTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = {kind = "hue", track = hueTrack}
+        end
+    end)
+    satTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = {kind = "sat", track = satTrack}
+        end
+    end)
+    valTrack.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            drag = {kind = "val", track = valTrack}
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not drag then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local rel = math.clamp((input.Position.X - drag.track.AbsolutePosition.X) / drag.track.AbsoluteSize.X, 0, 1)
+            if drag.kind == "hue" then
+                hue = rel; hueHandle.Position = UDim2.new(rel, 0, 0.5, 0)
+            elseif drag.kind == "sat" then
+                sat = rel; satFill.Size = UDim2.new(rel, 0, 1, 0)
+            elseif drag.kind == "val" then
+                val = rel; valFill.Size = UDim2.new(rel, 0, 1, 0)
+            end
+            applyColor()
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            drag = nil
+        end
+    end)
+
+    -- Presets
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 94),
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = "PRESET COLORS",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = themeCard,
+    })
+    local presetRow = create("Frame", {
+        Position = UDim2.fromOffset(0, 114),
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundTransparency = 1,
+        Parent = themeCard,
+    })
+    create("UIGridLayout", {
+        CellSize = UDim2.new(1/7, -4, 1, 0),
+        CellPadding = UDim2.new(0, 4, 0, 0),
+        Parent = presetRow,
+    })
+    for i, p in ipairs(CONFIG.Presets) do
+        local b = create("TextButton", {
+            BackgroundColor3 = p.color,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = false,
+            LayoutOrder = i,
+            Parent = presetRow,
+        })
+        create("UICorner", {CornerRadius = UDim.new(0, 4), Parent = b})
+        b.MouseButton1Click:Connect(function()
+            setTheme(p.color)
+            local h, s, v = rgbToHsv(p.color)
+            hue, sat, val = h, s, v
+            hueHandle.Position = UDim2.new(h, 0, 0.5, 0)
+            satFill.Size = UDim2.new(s, 0, 1, 0)
+            valFill.Size = UDim2.new(v, 0, 1, 0)
+        end)
+    end
+
+    local resetThemeBtn = create("TextButton", {
+        Position = UDim2.fromOffset(0, 160),
+        Size = UDim2.new(1, 0, 0, 36),
+        BackgroundColor3 = CONFIG.Colors.Surface3,
+        BorderSizePixel = 0,
+        Text = "RESET DEFAULT THEME",
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = CONFIG.Colors.Text,
+        AutoButtonColor = false,
+        Parent = themeCard,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = resetThemeBtn})
+    resetThemeBtn.MouseButton1Click:Connect(function()
+        setTheme(CONFIG.DefaultTheme)
+        local h, s, v = rgbToHsv(CONFIG.DefaultTheme)
+        hue, sat, val = h, s, v
+        hueHandle.Position = UDim2.new(h, 0, 0.5, 0)
+        satFill.Size = UDim2.new(s, 0, 1, 0)
+        valFill.Size = UDim2.new(v, 0, 1, 0)
+    end)
+
+    -- ===================== INTERFACE =====================
+    sectionHeader(scroll, "INTERFACE SETTINGS", "การแสดงผล", 4)
+    local uiCard = card(scroll, 160, 5)
+
+    local function makeToggle(y, labelText, getVal, onToggle)
+        create("TextLabel", {
+            Position = UDim2.fromOffset(0, y),
+            Size = UDim2.new(1, -80, 0, 32),
+            BackgroundTransparency = 1,
+            Font = Enum.Font.GothamBold,
+            Text = labelText,
+            TextColor3 = CONFIG.Colors.Text,
+            TextSize = 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = uiCard,
+        })
+        local isOn = getVal()
+        local tog = create("TextButton", {
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, 0, 0, y + 4),
+            Size = UDim2.fromOffset(64, 24),
+            BackgroundColor3 = isOn and State.Theme or CONFIG.Colors.Surface3,
+            BorderSizePixel = 0,
+            Text = "",
+            AutoButtonColor = false,
+            Parent = uiCard,
+        })
+        create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = tog})
+        local knob = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = isOn and UDim2.new(0.75, 0, 0.5, 0) or UDim2.new(0.25, 0, 0.5, 0),
+            Size = UDim2.fromOffset(18, 18),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BorderSizePixel = 0,
+            Parent = tog,
+        })
+        create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = knob})
+        tog.MouseButton1Click:Connect(function()
+            local newVal = not getVal()
+            onToggle(newVal)
+            tog.BackgroundColor3 = newVal and State.Theme or CONFIG.Colors.Surface3
+            knob.Position = newVal and UDim2.new(0.75, 0, 0.5, 0) or UDim2.new(0.25, 0, 0.5, 0)
+        end)
+        return tog
+    end
+
+    makeToggle(0, "Compact Mode",
+        function() return State.Settings.CompactMode end,
+        function(v) State.Settings.CompactMode = v end)
+
+    makeToggle(40, "Animations",
+        function() return State.Settings.Animations end,
+        function(v) State.Settings.Animations = v end)
+
+    makeToggle(80, "Show Mascot",
+        function() return State.Settings.ShowMascot end,
+        function(v)
+            State.Settings.ShowMascot = v
+            mascotContainer.Visible = v
+        end)
+
+    makeToggle(120, "Show Dialogue",
+        function() return State.Settings.ShowDialogue end,
+        function(v)
+            State.Settings.ShowDialogue = v
+            dialogueBox.Visible = v
+        end)
+
+    -- ===================== RESET ALL =====================
+    sectionHeader(scroll, "RESET", "คืนค่าเริ่มต้น", 6)
+    local resetAll = create("TextButton", {
+        Size = UDim2.new(1, 0, 0, 48),
+        BackgroundColor3 = Color3.fromRGB(120, 30, 30),
+        BorderSizePixel = 0,
+        Text = "RESET ALL SETTINGS",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = CONFIG.Colors.Text,
+        AutoButtonColor = false,
+        LayoutOrder = 7,
+        Parent = scroll,
+    })
+    create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = resetAll})
+    resetAll.MouseButton1Click:Connect(function()
+        showConfirm("RESET ALL SETTINGS?", "การตั้งค่าทั้งหมดจะถูกคืนค่าเริ่มต้น", function()
+            setTheme(CONFIG.DefaultTheme)
+            State.Settings.CompactMode = false
+            State.Settings.Animations = true
+            State.Settings.ShowMascot = true
+            State.Settings.ShowDialogue = true
+            mascotContainer.Visible = true
+            dialogueBox.Visible = true
+            mascotSay("shy", "รีเซ็ตทุกอย่างเรียบร้อยแล้ว!")
+        end)
+    end)
+end
+
+-- ===================== CREDITS =====================
+local function buildCreditsPage()
+    local _, scroll = newPage("CREDITS")
+
+    sectionHeader(scroll, "CREDITS", "ข้อมูลโครงการ", 1)
+
+    local info = card(scroll, 200, 2)
+    create("TextLabel", {
+        Size = UDim2.new(1, 0, 0, 26),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        Text = CONFIG.ProjectName,
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 22,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = info,
+    })
+    create("TextLabel", {
+        Position = UDim2.fromOffset(0, 30),
+        Size = UDim2.new(1, 0, 0, 16),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = CONFIG.Subtitle,
+        TextColor3 = CONFIG.Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = info,
+    })
+    local accent = create("Frame", {
+        Position = UDim2.fromOffset(0, 54),
+        Size = UDim2.fromOffset(80, 2),
+        BackgroundColor3 = State.Theme,
+        BorderSizePixel = 0,
+        Parent = info,
+    })
+    registerThemed(accent, function(obj, c) obj.BackgroundColor3 = c end)
+
+    rowLabel(info, "Version", CONFIG.Version, 72)
+    rowLabel(info, "Creator", CONFIG.Creator, 96)
+    rowLabel(info, "Design", CONFIG.DesignInfo, 120)
+    rowLabel(info, "Platform", "Roblox / Delta Mobile", 144)
+    rowLabel(info, "Interface", "Premium Split Screen", 168)
+
+    sectionHeader(scroll, "ACKNOWLEDGEMENTS", "ขอบคุณ", 3)
+    local ack = card(scroll, 100, 4)
+    create("TextLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        Text = "HYPER X — Universal Gaming Interface\nถูกออกแบบและพัฒนาขึ้นเพื่อยกระดับประสบการณ์ UI บน Roblox ให้ดูพรีเมียมและทันสมัย\nขอขอบคุณชุมชน Roblox และผู้ใช้งานทุกท่าน",
+        TextColor3 = CONFIG.Colors.Text,
+        TextSize = 12,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        Parent = ack,
+    })
+-- ===== HYPER X : PART 9/9 — FINAL WIRING =====
+
+-- Build all pages
+buildHomePage()
+buildVoicePage()
+buildSocialPage()
+buildFeaturesPage()
+buildSettingsPage()
+buildCreditsPage()
+
+-- ===================== NAVIGATION =====================
+navigateTo = function(pageId)
+    if State.CurrentPage == pageId then return end
+    if not State.Pages[pageId] then return end
+
+    local oldPage = State.Pages[State.CurrentPage]
+    local newPage = State.Pages[pageId]
+    State.CurrentPage = pageId
+
+    for id, ref in pairs(State.NavButtons) do
+        ref.setActive(id == pageId)
+    end
+
+    if oldPage then oldPage.frame.Visible = false end
+    newPage.frame.Visible = true
+
+    if pageId == "HOME" then
+        mascotSay("greeting", MASCOT_LINES.greeting)
+    else
+        mascotSay("normal", MASCOT_LINES.normal)
+    end
+
+    mascotContainer.Visible = State.Settings.ShowMascot
+    dialogueBox.Visible = State.Settings.ShowDialogue
+end
+
+-- ===================== CONFIRM DIALOG =====================
+local confirmOverlay = create("Frame", {
+    Name = "ConfirmOverlay",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.new(0, 0, 0),
+    BackgroundTransparency = 1,
+    Visible = false,
+    ZIndex = 100,
+    Parent = root,
+})
+
+local confirmBox = create("Frame", {
+    Name = "ConfirmBox",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(320, 180),
+    BackgroundColor3 = CONFIG.Colors.Surface,
+    BorderSizePixel = 0,
+    ZIndex = 101,
+    Parent = confirmOverlay,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 10), Parent = confirmBox})
+local cStroke = create("UIStroke", {Thickness = 2, Color = State.Theme, Parent = confirmBox})
+registerThemed(cStroke, function(obj, c) obj.Color = c end)
+
+local confirmTitle = create("TextLabel", {
+    Position = UDim2.fromOffset(20, 20),
+    Size = UDim2.new(1, -40, 0, 24),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    Text = "CONFIRM",
+    TextColor3 = CONFIG.Colors.Text,
+    TextSize = 16,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = confirmBox,
+})
+local confirmMsg = create("TextLabel", {
+    Position = UDim2.fromOffset(20, 52),
+    Size = UDim2.new(1, -40, 0, 50),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    Text = "",
+    TextColor3 = CONFIG.Colors.TextDim,
+    TextSize = 12,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    Parent = confirmBox,
+})
+local confirmOK = create("TextButton", {
+    Position = UDim2.new(0.5, 10, 1, -60),
+    Size = UDim2.new(0.5, -30, 0, 44),
+    BackgroundColor3 = State.Theme,
+    BorderSizePixel = 0,
+    Text = "CONFIRM",
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = Color3.new(1,1,1),
+    AutoButtonColor = false,
+    Parent = confirmBox,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = confirmOK})
+registerThemed(confirmOK, function(obj, c) obj.BackgroundColor3 = c end)
+
+local confirmCancel = create("TextButton", {
+    Position = UDim2.fromOffset(20, 120),
+    Size = UDim2.new(0.5, -30, 0, 44),
+    BackgroundColor3 = CONFIG.Colors.Surface3,
+    BorderSizePixel = 0,
+    Text = "CANCEL",
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = CONFIG.Colors.Text,
+    AutoButtonColor = false,
+    Parent = confirmBox,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = confirmCancel})
+
+local pendingConfirm = nil
+showConfirm = function(title, msg, cb)
+    confirmTitle.Text = title
+    confirmMsg.Text = msg
+    confirmOverlay.Visible = true
+    tween(confirmOverlay, 0.2, {BackgroundTransparency = 0.5})
+    pendingConfirm = cb
+end
+
+confirmOK.MouseButton1Click:Connect(function()
+    if pendingConfirm then
+        local f = pendingConfirm
+        pendingConfirm = nil
+        f()
+    end
+    tween(confirmOverlay, 0.2, {BackgroundTransparency = 1})
+    confirmOverlay.Visible = false
+end)
+
+confirmCancel.MouseButton1Click:Connect(function()
+    pendingConfirm = nil
+    tween(confirmOverlay, 0.2, {BackgroundTransparency = 1})
+    confirmOverlay.Visible = false
+end)
+
+-- ===================== MINIMIZE / REOPEN =====================
+local reopenBtn = create("TextButton", {
+    Name = "ReopenBtn",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0.5, 0, 0.5, 0),
+    Size = UDim2.fromOffset(200, 60),
+    BackgroundColor3 = State.Theme,
+    BorderSizePixel = 0,
+    Text = "OPEN HYPER X",
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    TextColor3 = Color3.new(1, 1, 1),
+    AutoButtonColor = false,
+    Visible = false,
+    ZIndex = 200,
+    Parent = root,
+})
+create("UICorner", {CornerRadius = UDim.new(0, 10), Parent = reopenBtn})
+create("UIStroke", {Thickness = 2, Color = Color3.new(1, 1, 1), Transparency = 0.5, Parent = reopenBtn})
+registerThemed(reopenBtn, function(obj, c) obj.BackgroundColor3 = c end)
+
+local function minimizeUI()
+    State.Minimized = true
+    reopenBtn.Visible = true
+    tween(leftPanel, 0.25, {Position = UDim2.new(0, 0, -1, 0)})
+    tween(sidebar, 0.25, {Position = UDim2.new(1 - CONFIG.SidebarRatio, 0, -1, 0)})
+end
+
+local function reopenUI()
+    State.Minimized = false
+    reopenBtn.Visible = false
+    tween(leftPanel, 0.25, {Position = UDim2.fromScale(0, 0)})
+    tween(sidebar, 0.25, {Position = UDim2.new(1 - CONFIG.SidebarRatio, 0, 0, 0)})
+    mascotSay("greeting", MASCOT_LINES.greeting)
+end
+
+minimizeBtn.MouseButton1Click:Connect(minimizeUI)
+reopenBtn.MouseButton1Click:Connect(reopenUI)
+
+-- ===================== RESPONSIVE =====================
+local function applyResponsive()
+    local v = getViewport()
+    local sw = sidebarWidth()
+
+    leftPanel.Size = UDim2.new(1 - sw, 0, 1, 0)
+    sidebar.Position = UDim2.new(1 - sw, 0, 0, 0)
+    sidebar.Size = UDim2.new(sw, 0, 1, 0)
+    dividerLine.Position = UDim2.new(1 - sw, -1, 0, 0)
+
+    local headerH = 70
+    if v.X < 640 then headerH = 62 end
+    header.Size = UDim2.new(1, 0, 0, headerH)
+    contentArea.Position = UDim2.fromOffset(0, headerH)
+    contentArea.Size = UDim2.new(1, 0, 1, -headerH)
+
+    if v.X < 640 then
+        mascotContainer.Size = UDim2.new(0.38, 0, 0, 0)
+    elseif v.X < 1024 then
+        mascotContainer.Size = UDim2.new(0.30, 0, 0, 0)
+    else
+        mascotContainer.Size = UDim2.new(0.22, 0, 0, 0)
+    end
+
+    if v.X < 480 then
+        dialogueBox.Size = UDim2.new(0, 180, 0, 80)
+        dialogueText.TextSize = 10
+        speakerLabel.TextSize = 9
+    else
+        dialogueBox.Size = UDim2.new(0, 240, 0, 92)
+        dialogueText.TextSize = 12
+        speakerLabel.TextSize = 10
+    end
+
+    navContainer.Size = UDim2.new(1, 0, 1, -260)
+end
+
+local cam = workspace.CurrentCamera
+if cam then
+    local vc = cam:GetPropertyChangedSignal("ViewportSize"):Connect(applyResponsive)
+    table.insert(State.Connections, vc)
+end
+
+-- ===================== INIT =====================
+for id, ref in pairs(State.NavButtons) do
+    ref.setActive(id == "HOME")
+end
+State.Pages.HOME.frame.Visible = true
+State.CurrentPage = "HOME"
+
+applyResponsive()
+
+-- Opening animation
+if State.Settings.Animations then
+    leftPanel.Position = UDim2.new(0, -50, 0, 0)
+    leftPanel.BackgroundTransparency = 1
+    tween(leftPanel, 0.4, {Position = UDim2.fromScale(0, 0), BackgroundTransparency = 0.35})
+    sidebar.Position = UDim2.new(1, 0, 0, 0)
+    tween(sidebar, 0.4, {Position = UDim2.new(1 - CONFIG.SidebarRatio, 0, 0, 0)})
+end
+
+-- Initial dialogue
+task.wait(0.5)
+mascotSay("greeting", MASCOT_LINES.greeting)
+task.delay(4, function()
+    if State.CurrentPage == "HOME" and State.MascotState == "greeting" then
+        say(MASCOT_LINES.intro)
+    end
+end)
+
+-- Cleanup
+screenGui.AncestryChanged:Connect(function()
+    if not screenGui.Parent then
+        for _, c in ipairs(State.Connections) do
+            pcall(function() c:Disconnect() end)
+        end
+    end
+end)
+
+print("[HYPER X] Initialized — Version " .. CONFIG.Version)
